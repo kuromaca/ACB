@@ -54,6 +54,7 @@ main{max-width:1280px;margin:0 auto;padding:12px;display:grid;gap:12px}
 .cts span{background:rgba(0,0,0,.75);color:#fff;font-size:10px;line-height:1.3;padding:0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chip.drag{cursor:grab;border-style:dashed}
 .card.fd{background:repeating-linear-gradient(45deg,var(--accent) 0 6px,var(--panel) 6px 12px)}
+body.spec #lib,body.spec #bDeck,body.spec #bReset,body.spec #bHost{display:none}
 .card.rot{transform:rotate(90deg);margin:0 14px}
 .card.ro{cursor:pointer}
 .trash{border:2px dashed var(--line);border-radius:8px;padding:2px 12px;color:var(--sub)}
@@ -78,6 +79,7 @@ small,.hint{color:var(--sub)}
   <button id="bHost">部屋を作る</button>
   <input id="code" placeholder="部屋コード" size="8" aria-label="部屋コード">
   <button id="bJoin">参加</button>
+  <button id="bSpec">観戦</button>
   <button id="bDeck">デッキ構築</button>
   <button id="bReset">リセット</button>
   <button id="bLoadCards">カードJSONを読み込む</button>
@@ -98,12 +100,14 @@ const ZW={battle:'w3',land:'w3',reveal:'w2',grave:'w2',exile:'w2'};
 const DESTS=['battle','land','reveal','grave','exile','pile'];
 const NAME=k=>k==='pile'?'パイル':ZN[k];
 /* ★設定: ゲーム内カウンターの候補と、標準トークン(名前と色)。ここを書き換えると増減できます */
-const COUNTER_PRESETS=[];
 /* カードの上に載せるカウンターの候補(拡大表示のボタンになります)。自由入力もできます */
 const CARD_COUNTER_PRESETS=['ATK+1/DEF+1','ATK-1/DEF-1','夜牢','脱出','補修','妖狐','成長','治癒','睡眠','彼岸','防護','磔台','高度','蜘蛛の巣'];
+/* プレイヤーに乗るカウンター(＜記憶＞)の候補。新しい＜〇〇の記憶＞が出たらここに追加します */
+const COUNTER_PRESETS=['忍耐の記憶'];
 const NIGHT_CAGE='夜牢'; /* 夜牢カウンター: 夜を明ける代わりに1個取り除かれる */
 const TOKEN_DEFAULTS=[{name:'トークンA',color:'#b5532f'},{name:'トークンB',color:'#2f6b4f'},{name:'トークンC',color:'#3c5fa8'}];
 const TOKEN_COLORS=['#7a4fa0','#a07a1f','#2f8a8a','#a0364f','#555f6b'];
+let spec=false,specs=[];
 let me={z:{battle:[],land:[],reveal:[],grave:[],exile:[]},life:20,hand:5,ct:{}},pile=[],opp=null,conn=null,peer=null,drag=null,q='',tab='deck';
 let CARD_DATA=[];
 const $=s=>document.querySelector(s);
@@ -259,19 +263,20 @@ function resetBoard(){
   if(!confirm('盤面をリセットしますか?\n自分のゾーン・ライフ・手札・カウンターと、共有パイルを初期化します(パイルは相手側も空になります)'))return;
   Object.keys(ZN).forEach(k=>me.z[k]=[]);me.life=20;me.hand=5;me.ct={};pile=[];changed(true);
 }
-function renderOpp(){
-  const s=$('#oppSide');s.replaceChildren();
-  if(!opp){s.append(el('div',{className:'bar'},[el('b',{textContent:'相手'}),el('span',{className:'hint',textContent:'接続すると相手の公開情報がここに表示されます'})]));return}
-  s.append(el('div',{className:'bar'},[el('b',{textContent:'相手'}),
-    el('span',{className:'chip ro',textContent:'ライフ '+opp.life}),
-    el('span',{className:'chip ro',textContent:'手札 '+opp.hand+'枚'}),
-    ...Object.entries(opp.ct||{}).map(([n,v])=>el('span',{className:'chip ro',textContent:n+' '+v}))]));
-  const z=el('div',{className:'zones'});Object.keys(ZN).forEach(k=>z.append(zoneBox(ZN[k],opp.z[k],k,false)));s.append(z);
+function renderView(sel,label,data){
+  const s=$(sel);s.replaceChildren();
+  if(!data){s.append(el('div',{className:'bar'},[el('b',{textContent:label}),el('span',{className:'hint',textContent:spec?'まだ接続していません':'接続すると相手の公開情報がここに表示されます'})]));return}
+  s.append(el('div',{className:'bar'},[el('b',{textContent:label}),
+    el('span',{className:'chip ro',textContent:'ライフ '+data.life}),
+    el('span',{className:'chip ro',textContent:'手札 '+data.hand+'枚'}),
+    ...Object.entries(data.ct||{}).map(([n,v])=>el('span',{className:'chip ro',textContent:n+' '+v}))]));
+  const z=el('div',{className:'zones'});Object.keys(ZN).forEach(k=>z.append(zoneBox(ZN[k],data.z[k],k,false)));s.append(z);
 }
+function renderOpp(){renderView('#oppSide','相手',opp)}
 function renderPile(){
   const s=$('#pileSide');s.replaceChildren();
   s.append(el('div',{className:'bar'},[el('b',{textContent:'パイル(2人共有)'}),el('span',{className:'hint',textContent:'どちらもカードを置いたり、並べ替えたり、取ったりできます'})]));
-  s.append(zoneBox('パイル',pile,'pile',true));
+  s.append(zoneBox('パイル',pile,'pile',!spec));
 }
 function renderMe(){
   const s=$('#meSide');s.replaceChildren();
@@ -336,9 +341,9 @@ function openCard(c,k,mine){
       el('span',{textContent:n+' ×'+cc[n]}),
       el('button',{textContent:'−',onclick:()=>{cc[n]--;upd()}}),
       el('button',{textContent:'+',onclick:()=>{cc[n]++;upd()}})])));
-    acts.push(el('small',{textContent:'カウンターを載せる'}));
-    acts.push(el('div',{className:'row'},CARD_COUNTER_PRESETS.map(n=>el('button',{textContent:n,title:n+'を載せる',onclick:()=>add(n)}))));
-    acts.push(el('button',{textContent:'＋別のカウンターを載せる…',onclick:()=>{const n=(prompt('カウンター名')||'').trim();if(n)add(n)}}));
+    const tray=cardCt();
+    acts.push(el('small',{textContent:tray.length?'カウンターを載せる(「＋カウンター」で追加したもの)':'載せるカウンターがありません。「＋カウンター」で追加すると、ここに出ます'}));
+    if(tray.length)acts.push(el('div',{className:'row'},tray.map(n=>el('button',{textContent:n,title:n+'を載せる',onclick:()=>add(n)}))));
   }
   if(k==='battle'||k==='land'){
     const cage=c.night&&c.ct&&c.ct[NIGHT_CAGE]>0;
@@ -420,13 +425,18 @@ $('#bDeck').onclick=openBuilder;
 $('#bReset').onclick=resetBoard;
 
 /* ---------- 通信 ---------- */
-function sync(){if(conn&&conn.open)conn.send({t:'state',z:me.z,life:me.life,hand:me.hand,ct:me.ct})}
-function sendPile(){if(conn&&conn.open)conn.send({t:'pile',cards:pile})}
+function sendSpec(){
+  if(!specs.length)return;
+  const msg={t:'spec',a:{z:me.z,life:me.life,hand:me.hand,ct:me.ct},b:opp,pile};
+  specs.forEach(c=>{if(c.open)c.send(msg)});
+}
+function sync(){sendSpec();if(conn&&conn.open)conn.send({t:'state',z:me.z,life:me.life,hand:me.hand,ct:me.ct})}
+function sendPile(){sendSpec();if(conn&&conn.open)conn.send({t:'pile',cards:pile})}
 function status(t,ok){const s=$('#st');s.textContent=t;s.className=ok?'ok':''}
 function bind(c){
   conn=c;
   c.on('open',()=>{status('接続中',true);sync();if(pile.length)sendPile()});
-  c.on('data',d=>{if(d.t==='pile'){pile=d.cards;renderPile()}else{opp=d;renderOpp()}});
+  c.on('data',d=>{if(d.t==='pile'){pile=d.cards;renderPile()}else{opp=d;renderOpp()}sendSpec()});
   c.on('close',()=>{status('切断されました');conn=null});
   c.on('error',e=>status('接続エラー: '+e.type));
 }
@@ -435,7 +445,10 @@ $('#bHost').onclick=()=>{
   if(peer)peer.destroy();status('部屋を準備中…');
   peer=new Peer('acg-'+code);
   peer.on('open',()=>{$('#code').value=code;status('部屋コード '+code+' を相手に伝えてください')});
-  peer.on('connection',bind);
+  peer.on('connection',c=>{
+    if(c.metadata&&c.metadata.role==='spec'){specs.push(c);c.on('open',sendSpec);c.on('close',()=>{specs=specs.filter(x=>x!==c)})}
+    else bind(c);
+  });
   peer.on('error',e=>status('エラー: '+e.type));
 };
 $('#bJoin').onclick=()=>{
@@ -443,6 +456,21 @@ $('#bJoin').onclick=()=>{
   if(peer)peer.destroy();status('接続中…');
   peer=new Peer();
   peer.on('open',()=>bind(peer.connect('acg-'+code,{reliable:true})));
+  peer.on('error',e=>status('エラー: '+e.type));
+};
+$('#bSpec').onclick=()=>{
+  const code=$('#code').value.trim();if(!code)return;
+  if(peer)peer.destroy();status('観戦として接続中…');
+  spec=true;document.body.classList.add('spec');
+  renderView('#oppSide','プレイヤー2(ゲスト)',null);renderView('#meSide','プレイヤー1(ホスト)',null);renderPile();
+  peer=new Peer();
+  peer.on('open',()=>{
+    const c=peer.connect('acg-'+code,{reliable:true,metadata:{role:'spec'}});
+    c.on('open',()=>status('観戦中',true));
+    c.on('data',d=>{if(d.t!=='spec')return;pile=d.pile||[];renderView('#oppSide','プレイヤー2(ゲスト)',d.b);renderView('#meSide','プレイヤー1(ホスト)',d.a);renderPile()});
+    c.on('close',()=>status('切断されました'));
+    c.on('error',e=>status('接続エラー: '+e.type));
+  });
   peer.on('error',e=>status('エラー: '+e.type));
 };
 dropZone($('#lib'),'trash');
