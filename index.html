@@ -48,6 +48,12 @@ main{max-width:1280px;margin:0 auto;padding:12px;display:grid;gap:12px}
 .card .t{position:absolute;inset:0;padding:4px;font-size:11px;line-height:1.3;word-break:break-all;display:flex;align-items:center;justify-content:center;text-align:center}
 .card .n{position:absolute;right:2px;bottom:2px;background:var(--accent);color:var(--accent-ink);border-radius:99px;padding:0 6px;font-size:11px}
 .card.miss{border-style:dashed}
+.card.night img,.card.night .t{filter:brightness(.4) saturate(.7)}
+.card.night::after{content:'🌙';position:absolute;top:2px;left:3px;font-size:16px;pointer-events:none}
+.cts{position:absolute;left:0;right:0;bottom:0;display:flex;flex-direction:column;gap:1px;pointer-events:none}
+.cts span{background:rgba(0,0,0,.75);color:#fff;font-size:10px;line-height:1.3;padding:0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip.drag{cursor:grab;border-style:dashed}
+.card.fd{background:repeating-linear-gradient(45deg,var(--accent) 0 6px,var(--panel) 6px 12px)}
 .card.rot{transform:rotate(90deg);margin:0 14px}
 .card.ro{cursor:pointer}
 .trash{border:2px dashed var(--line);border-radius:8px;padding:2px 12px;color:var(--sub)}
@@ -73,6 +79,9 @@ small,.hint{color:var(--sub)}
   <input id="code" placeholder="部屋コード" size="8" aria-label="部屋コード">
   <button id="bJoin">参加</button>
   <button id="bDeck">デッキ構築</button>
+  <button id="bReset">リセット</button>
+  <button id="bLoadCards">カードJSONを読み込む</button>
+  <input id="cardsFile" type="file" accept=".json,application/json" hidden>
   <span id="st">未接続</span>
 </header>
 <main>
@@ -83,20 +92,20 @@ small,.hint{color:var(--sub)}
 </main>
 <div id="modal"><div id="box"></div></div>
 
-<!-- ★全カードのデータ★ 1行に1枚「カード名, 画像URL」。ここを書き換えるだけで全プレイヤーに反映されます -->
-<script type="text/plain" id="cardData">
-# カード名, 画像URL
-ライオン, https://example.com/lion.png
-うさぎ, https://example.com/rabbit.png
-ゾウ,
-</script>
-
 <script>
 const ZN={battle:'戦場',land:'領地',reveal:'公開',grave:'墓地',exile:'除外'};
 const ZW={battle:'w3',land:'w3',reveal:'w2',grave:'w2',exile:'w2'};
 const DESTS=['battle','land','reveal','grave','exile','pile'];
 const NAME=k=>k==='pile'?'パイル':ZN[k];
-let me={z:{battle:[],land:[],reveal:[],grave:[],exile:[]},life:20,hand:5,deck:30},pile=[],opp=null,conn=null,peer=null,drag=null,q='',tab='deck';
+/* ★設定: ゲーム内カウンターの候補と、標準トークン(名前と色)。ここを書き換えると増減できます */
+const COUNTER_PRESETS=[];
+/* カードの上に載せるカウンターの候補(拡大表示のボタンになります)。自由入力もできます */
+const CARD_COUNTER_PRESETS=['ATK+1/DEF+1','ATK-1/DEF-1','夜牢','脱出','補修','妖狐','成長','治癒','睡眠','彼岸','防護','磔台','高度','蜘蛛の巣'];
+const NIGHT_CAGE='夜牢'; /* 夜牢カウンター: 夜を明ける代わりに1個取り除かれる */
+const TOKEN_DEFAULTS=[{name:'トークンA',color:'#b5532f'},{name:'トークンB',color:'#2f6b4f'},{name:'トークンC',color:'#3c5fa8'}];
+const TOKEN_COLORS=['#7a4fa0','#a07a1f','#2f8a8a','#a0364f','#555f6b'];
+let me={z:{battle:[],land:[],reveal:[],grave:[],exile:[]},life:20,hand:5,ct:{}},pile=[],opp=null,conn=null,peer=null,drag=null,q='',tab='deck';
+let CARD_DATA=[];
 const $=s=>document.querySelector(s);
 const rid=()=>'c'+Math.random().toString(36).slice(2,10);
 const arr=k=>k==='pile'?pile:me.z[k];
@@ -104,26 +113,64 @@ function el(tag,props={},kids=[]){const e=document.createElement(tag);Object.ass
 function load(k){try{return localStorage.getItem(k)||''}catch(e){return ''}}
 function save(k,t){try{localStorage.setItem(k,t)}catch(e){alert('この環境では保存できません')}}
 function splitLines(t){return t.split('\n').map(l=>l.trim()).filter(l=>l&&l[0]!=='#').map(l=>l.split(/[,\t]/).map(s=>s.trim()))}
-function libCards(){const seen=new Set(),o=[];splitLines($('#cardData').textContent).forEach(p=>{if(p[0]&&!seen.has(p[0])){seen.add(p[0]);o.push({name:p[0],img:p[1]||''})}});return o}
+function libCards(){return CARD_DATA.map(c=>({name:String(c.name||''),img:String(c.imageUrl||c.img||'')})).filter(c=>c.name)}
+function normalizeCards(data){
+  const list=Array.isArray(data)?data:(Array.isArray(data.cards)?data.cards:[]);
+  const seen=new Set();
+  return list.filter(c=>c&&c.name&&!seen.has(String(c.name))&&seen.add(String(c.name)))
+    .map(c=>({name:String(c.name),imageUrl:String(c.imageUrl||c.img||'')}));
+}
+async function loadCardsFromServer(){
+  if(location.protocol==='file:'){
+    status('ローカル起動：カードJSONを選択してください');
+    return false;
+  }
+  try{
+    const res=await fetch('./cards.json',{cache:'no-store'});
+    if(!res.ok)throw new Error('HTTP '+res.status);
+    CARD_DATA=normalizeCards(await res.json());
+    status('カード '+CARD_DATA.length+' 枚を読み込みました',true);
+    return true;
+  }catch(e){
+    status('cards.jsonを読み込めません。JSONを選択してください');
+    return false;
+  }
+}
+$('#bLoadCards').onclick=()=>$('#cardsFile').click();
+$('#cardsFile').onchange=async e=>{
+  const file=e.target.files&&e.target.files[0];if(!file)return;
+  try{
+    CARD_DATA=normalizeCards(JSON.parse(await file.text()));
+    renderLib();
+    status('カード '+CARD_DATA.length+' 枚を読み込みました',true);
+  }catch(err){alert('JSONを読み込めませんでした。形式を確認してください。')}
+  e.target.value='';
+}
 function deckCards(){const L=Object.fromEntries(libCards().map(c=>[c.name,c])),m=new Map();
   splitLines(load('acg_decklist')).forEach(p=>{if(!p[0])return;const n=Math.max(1,parseInt(p[1])||1);
     if(m.has(p[0]))m.get(p[0]).n+=n;else m.set(p[0],{name:p[0],n,img:(L[p[0]]||{}).img||'',miss:!L[p[0]]})});return[...m.values()]}
 
+const IMG=new Map();
+function preload(u){if(u&&!IMG.has(u)){const i=new Image();i.referrerPolicy='no-referrer';i.src=u;IMG.set(u,i)}}
 function faceOf(c,big){
-  if(c.img){const i=el('img',{src:c.img,alt:c.name,loading:'lazy',referrerPolicy:'no-referrer'});
+  if(c.fd)return el('span',{className:big?'':'t',textContent:big?'裏向きのカード':''});
+  if(c.img){preload(c.img);const i=el('img',{src:c.img,alt:c.name,loading:'lazy',referrerPolicy:'no-referrer'});
     i.onerror=()=>{i.replaceWith(el('span',{className:big?'':'t',textContent:c.name}))};return i}
-  return el('span',{className:big?'':'t',textContent:c.name});
+  const sp=el('span',{className:big?'':'t',textContent:c.name});
+  if(c.color)sp.style.cssText='background:'+c.color+';color:#fff;width:100%;height:100%;display:flex;align-items:center;justify-content:center;text-align:center;font-weight:700';
+  return sp;
 }
 function inner(c){const k=[faceOf(c)];if(c.n>1)k.push(el('span',{className:'n',textContent:'×'+c.n}));return k}
 function wire(d,onopen){d.tabIndex=0;d.onclick=onopen;d.onkeydown=e=>{if(e.key==='Enter')onopen()}}
 
 /* ---------- ドラッグ&ドロップ ---------- */
 function dropAt(dest,idx){
-  if(!drag)return;let c,touched=dest==='pile';
-  if(drag.from==='lib')c={id:rid(),name:drag.card.name,img:drag.card.img,rot:false};
-  else{const a=arr(drag.from),i=a.findIndex(x=>x.id===drag.id);if(i<0)return;
+  if(!drag)return;if(drag.from==='ctoken'){drag=null;return}let c,touched=dest==='pile';
+  if(drag.from==='lib')c={id:rid(),name:drag.card.name,img:drag.card.img,color:drag.card.color,rot:false};
+  else{const a=arr(drag.from),i=a.findIndex(x=>x.id===drag.id);if(i<0)return;if(a[i].fd&&dest!=='exile'&&dest!=='trash'){drag=null;return}
     [c]=a.splice(i,1);if(drag.from==='pile')touched=true;if(drag.from===dest&&i<idx)idx--}
-  if(dest!=='trash'){if(dest!=='battle'&&dest!=='land')c.rot=false;const d=arr(dest);d.splice(Math.min(idx,d.length),0,c)}
+  if(c.color&&dest!=='battle'&&dest!=='land'){drag=null;changed(touched);return} /* トークンは戦場・領地を離れると消滅 */
+  if(dest!=='trash'){if(dest!=='battle'&&dest!=='land'&&dest!=='pile')c.rot=false;if(dest!=='battle'&&dest!=='land')c.night=false;if(dest!=='battle'&&dest!=='land'&&dest!=='pile'&&dest!=='reveal')delete c.ct;const d=arr(dest);d.splice(Math.min(idx,d.length),0,c)}
   drag=null;changed(touched);
 }
 function moveTo(from,id,dest){drag={from,id};dropAt(dest,dest==='trash'?0:arr(dest).length)}
@@ -133,21 +180,42 @@ function dropZone(box,k){
   box.ondragleave=()=>box.classList.remove('over');
   box.ondrop=e=>{e.preventDefault();box.classList.remove('over');dropAt(k,k==='trash'?0:arr(k).length)};
 }
+/* 夜の切り替え。トークンは夜になると消滅。夜牢カウンターがあると、夜を明ける代わりに夜牢を1個外す */
+function toggleNight(c,k){
+  if(!c.night){
+    if(c.color){const a=arr(k),i=a.indexOf(c);if(i>=0)a.splice(i,1)}else c.night=true;
+  }else{
+    const ct=c.ct||{};
+    if(ct[NIGHT_CAGE]>0){ct[NIGHT_CAGE]--;if(ct[NIGHT_CAGE]<=0)delete ct[NIGHT_CAGE]}else c.night=false;
+  }
+  changed(false);
+}
 function cardEl(c,k,mine){
-  const d=el('div',{className:'card'+(c.rot?' rot':'')+(mine?'':' ro')+(c.miss?' miss':''),title:c.name},inner(c));
+  const d=el('div',{className:'card'+(c.rot?' rot':'')+(c.night?' night':'')+(c.fd?' fd':'')+(mine?'':' ro')+(c.miss?' miss':''),title:c.name},inner(c));
   if(mine){
     d.draggable=true;
     d.ondragstart=e=>{drag={from:k,id:c.id};e.dataTransfer.setData('text/plain',c.id);e.dataTransfer.effectAllowed='move';setTimeout(()=>d.classList.add('dragging'))};
     d.ondragend=()=>{d.classList.remove('dragging');drag=null};
     d.ondragover=e=>{if(drag){e.preventDefault();e.stopPropagation()}};
-    d.ondrop=e=>{e.preventDefault();e.stopPropagation();const r=d.getBoundingClientRect();
+    d.oncontextmenu=e=>{e.preventDefault();if(k==='battle'||k==='land'||k==='pile'){c.rot=!c.rot;changed(k==='pile')}};
+    d.ondrop=e=>{e.preventDefault();e.stopPropagation();
+      if(drag&&drag.from==='ctoken'){if(k==='battle'||k==='land'||k==='pile'||k==='reveal'||k==='exile'){c.ct=c.ct||{};c.ct[drag.name]=(c.ct[drag.name]||0)+1;drag=null;changed(k==='pile')}else drag=null;return}
+      const r=d.getBoundingClientRect();
       const i=arr(k).findIndex(x=>x.id===c.id);dropAt(k,e.clientX>r.left+r.width/2?i+1:i)};
   }
-  wire(d,()=>openCard(c,k,mine));return d;
+  if(c.ct&&Object.keys(c.ct).length)d.append(el('div',{className:'cts'},Object.entries(c.ct).map(([n,v])=>el('span',{textContent:n+' ×'+v}))));
+  wire(d,()=>openCard(c,k,mine));
+  if(mine&&(k==='battle'||k==='land')){
+    /* ホイールクリック(中ボタン)で夜を切り替え */
+    d.onmousedown=e=>{if(e.button===1)e.preventDefault()};
+    d.onauxclick=e=>{if(e.button===1){e.preventDefault();toggleNight(c,k)}};
+  }
+  return d;
 }
 function zoneBox(title,cards,k,mine){
   const z=el('div',{className:'z '+(ZW[k]||'')},[el('h3',{textContent:`${title}(${cards.length})`})]);
   const r=el('div',{className:'row'});cards.forEach(c=>r.append(cardEl(c,k,mine)));z.append(r);
+  if(mine&&k==='exile')z.querySelector('h3').append(' ',el('button',{textContent:'＋裏向き',title:'裏向きで除外したカードを1枚追加(中身は記録されません)',onclick:()=>{me.z.exile.push({id:rid(),name:'裏向きのカード',fd:true,rot:false});renderMe()}}));
   if(mine)dropZone(z,k);return z;
 }
 
@@ -157,13 +225,47 @@ function counter(label,key){
     el('button',{textContent:'−',onclick:()=>{me[key]=Math.max(0,me[key]-1);renderMe()}}),
     el('button',{textContent:'+',onclick:()=>{me[key]++;renderMe()}})]);
 }
+function ctChip(name){
+  return el('span',{className:'chip'},[name+' '+me.ct[name]+' ',
+    el('button',{textContent:'−',onclick:()=>{me.ct[name]=Math.max(0,me.ct[name]-1);renderMe()}}),
+    el('button',{textContent:'+',onclick:()=>{me.ct[name]++;renderMe()}}),
+    el('button',{textContent:'×',title:'このカウンターを削除',onclick:()=>{delete me.ct[name];renderMe()}})]);
+}
+function cardCt(){try{return JSON.parse(localStorage.getItem('acg_cardct')||'[]')}catch(e){return []}}
+function saveCardCt(L){try{localStorage.setItem('acg_cardct',JSON.stringify(L))}catch(e){alert('この環境では保存できません')}}
+function ctTray(n){
+  const d=el('span',{className:'chip drag',draggable:true,title:'カードへドラッグして載せる'},[
+    '◆ '+n+' ',el('button',{textContent:'×',title:'このカウンターを一覧から外す',onclick:()=>{saveCardCt(cardCt().filter(x=>x!==n));renderMe()}})]);
+  d.ondragstart=e=>{drag={from:'ctoken',name:n};e.dataTransfer.setData('text/plain',n);e.dataTransfer.effectAllowed='copy'};
+  d.ondragend=()=>{drag=null};return d;
+}
+function openCounterAdd(type){
+  type=type||'player';
+  const box=$('#box');box.replaceChildren();
+  const isCard=type==='card';
+  const presets=(isCard?CARD_COUNTER_PRESETS:COUNTER_PRESETS).filter(n=>isCard?!cardCt().includes(n):!(n in me.ct));
+  const add=n=>{n=n.trim();if(!n)return;
+    if(isCard){const L=cardCt();if(!L.includes(n)){L.push(n);saveCardCt(L)}}else if(!(n in me.ct))me.ct[n]=0;
+    closeModal();renderMe()};
+  const inp=el('input',{placeholder:'カウンター名(自由入力)',onkeydown:e=>{if(e.key==='Enter')add(inp.value)}});
+  box.append(el('h3',{textContent:'カウンターを追加',style:'margin:0 0 8px'}),
+    el('div',{className:'row'},[['player','プレイヤーのカウンター'],['card','カードに載せるカウンター']].map(([v,l])=>el('button',{textContent:l,className:type===v?'on':'',onclick:()=>openCounterAdd(v)}))),
+    el('p',{className:'hint',style:'margin:8px 0',textContent:isCard?'追加すると自分のパネルにカウンターが並びます。それを戦場・領地・パイルのカードへドラッグして載せます。':'ライフや手札のように数を増減して使うカウンターです。相手の画面にも表示されます。'}),
+    el('div',{className:'row'},presets.map(n=>el('button',{className:'p',textContent:n,onclick:()=>add(n)}))),
+    el('div',{className:'row',style:'margin-top:10px'},[inp,el('button',{textContent:'追加',onclick:()=>add(inp.value)}),el('button',{textContent:'閉じる',onclick:closeModal})]));
+  $('#modal').classList.add('on');inp.focus();
+}
+function resetBoard(){
+  if(!confirm('盤面をリセットしますか?\n自分のゾーン・ライフ・手札・カウンターと、共有パイルを初期化します(パイルは相手側も空になります)'))return;
+  Object.keys(ZN).forEach(k=>me.z[k]=[]);me.life=20;me.hand=5;me.ct={};pile=[];changed(true);
+}
 function renderOpp(){
   const s=$('#oppSide');s.replaceChildren();
   if(!opp){s.append(el('div',{className:'bar'},[el('b',{textContent:'相手'}),el('span',{className:'hint',textContent:'接続すると相手の公開情報がここに表示されます'})]));return}
   s.append(el('div',{className:'bar'},[el('b',{textContent:'相手'}),
     el('span',{className:'chip ro',textContent:'ライフ '+opp.life}),
     el('span',{className:'chip ro',textContent:'手札 '+opp.hand+'枚'}),
-    el('span',{className:'chip ro',textContent:'山札 '+opp.deck+'枚'})]));
+    ...Object.entries(opp.ct||{}).map(([n,v])=>el('span',{className:'chip ro',textContent:n+' '+v}))]));
   const z=el('div',{className:'zones'});Object.keys(ZN).forEach(k=>z.append(zoneBox(ZN[k],opp.z[k],k,false)));s.append(z);
 }
 function renderPile(){
@@ -173,24 +275,31 @@ function renderPile(){
 }
 function renderMe(){
   const s=$('#meSide');s.replaceChildren();
-  const tr=el('span',{className:'trash',textContent:'ここにドロップで表示から外す'});dropZone(tr,'trash');
-  s.append(el('div',{className:'bar'},[el('b',{textContent:'自分'}),counter('ライフ','life'),counter('手札','hand'),counter('山札','deck'),tr]));
+  s.append(el('div',{className:'bar'},[el('b',{textContent:'自分'}),counter('ライフ','life'),counter('手札','hand'),...Object.keys(me.ct).map(ctChip),...cardCt().map(ctTray),el('button',{textContent:'＋カウンター',onclick:()=>openCounterAdd()})]));
   const z=el('div',{className:'zones'});Object.keys(ZN).forEach(k=>z.append(zoneBox(ZN[k],me.z[k],k,true)));s.append(z);
   sync();
 }
+function loadTokens(){try{return JSON.parse(localStorage.getItem('acg_tokens')||'[]')}catch(e){return []}}
+function tokenList(){return TOKEN_DEFAULTS.map(t=>({...t})).concat(loadTokens().map(t=>({...t,custom:true})))}
+function addToken(){
+  const n=(prompt('トークン名')||'').trim();if(!n)return;
+  const L=loadTokens(),col=TOKEN_COLORS[L.length%TOKEN_COLORS.length];L.push({name:n,color:col});
+  try{localStorage.setItem('acg_tokens',JSON.stringify(L))}catch(e){alert('この環境では保存できません')}renderLib();
+}
+function delToken(name){try{localStorage.setItem('acg_tokens',JSON.stringify(loadTokens().filter(t=>t.name!==name)))}catch(e){}renderLib()}
 function renderLib(){
   const box=$('#lib');box.replaceChildren();
-  const list=tab==='deck'?deckCards():libCards();
+  const list=tab==='deck'?deckCards():tab==='token'?tokenList():libCards();
   const inp=el('input',{placeholder:'カード名で検索',value:q,type:'search'});
   const r=el('div',{className:'row'});
   const draw=()=>{r.replaceChildren();const f=list.filter(c=>c.name.includes(q));
-    if(!f.length)r.append(el('span',{className:'hint',textContent:list.length?'該当するカードがありません':(tab==='deck'?'「デッキ構築」でデッキを作ると、ここに表示されます':'カードデータが未登録です(HTML内の cardData に記入してください)')}));
+    if(!f.length)r.append(el('span',{className:'hint',textContent:list.length?'該当するカードがありません':(tab==='deck'?'「デッキ構築」でデッキを作ると、ここに表示されます':'カードデータが未登録です（cards.jsonを読み込んでください）')}));
     f.forEach(c=>{const d=el('div',{className:'card'+(c.miss?' miss':''),title:c.name+(c.miss?'(カード登録にありません)':'')},inner(c));
-      d.draggable=true;d.ondragstart=e=>{drag={from:'lib',card:{name:c.name,img:c.img}};e.dataTransfer.setData('text/plain',c.name);e.dataTransfer.effectAllowed='copy'};
+      d.draggable=true;d.ondragstart=e=>{drag={from:'lib',card:{name:c.name,img:c.img,color:c.color}};e.dataTransfer.setData('text/plain',c.name);e.dataTransfer.effectAllowed='copy'};
       d.ondragend=()=>{drag=null};wire(d,()=>openLib(c));r.append(d)})};
   inp.oninput=()=>{q=inp.value;draw()};
-  const tabs=[['deck','デッキ'],['all','全カード']].map(([v,l])=>el('button',{textContent:l,className:tab===v?'on':'',onclick:()=>{tab=v;renderLib()}}));
-  box.append(el('div',{className:'bar'},[el('b',{textContent:'カード(自分だけに表示)'}),...tabs,inp,el('span',{className:'hint',textContent:'ドラッグして各ゾーンへ(ここへ戻すと表示から外れます)'})]),r);draw();
+  const tabs=[['deck','デッキ'],['all','全カード'],['token','トークン']].map(([v,l])=>el('button',{textContent:l,className:tab===v?'on':'',onclick:()=>{tab=v;renderLib()}}));
+  box.append(el('div',{className:'bar'},[el('b',{textContent:'カード(自分だけに表示)'}),...tabs,inp,...(tab==='token'?[el('button',{textContent:'＋トークン作成',onclick:addToken})]:[]),el('span',{className:'hint',textContent:'ドラッグして各ゾーンへ(ここへ戻すと表示から外れます)'})]),r);draw();
 }
 
 /* ---------- モーダル ---------- */
@@ -203,15 +312,56 @@ function dlg(c,acts,note){
   $('#modal').classList.add('on');
 }
 function openLib(c){
-  dlg(c,DESTS.map(k=>el('button',{className:k==='battle'?'p':'',textContent:NAME(k)+'に出す',onclick:()=>{
-    drag={from:'lib',card:c};dropAt(k,arr(k).length);closeModal()}})));
+  const acts=DESTS.map(k=>el('button',{className:k==='battle'?'p':'',textContent:NAME(k)+'に出す',onclick:()=>{
+    drag={from:'lib',card:c};dropAt(k,arr(k).length);closeModal()}}));
+  if(c.custom)acts.push(el('button',{textContent:'このトークン定義を削除',onclick:()=>{delToken(c.name);closeModal()}}));
+  dlg(c,acts);
 }
 function openCard(c,k,mine){
-  if(!mine){dlg(c,[],'相手の公開カード(閲覧のみ)');return}
-  const acts=DESTS.filter(d=>d!==k).map(d=>el('button',{textContent:NAME(d)+'へ移動',onclick:()=>{moveTo(k,c.id,d);closeModal()}}));
-  if(k==='battle'||k==='land')acts.push(el('button',{textContent:c.rot?'縦に戻す':'横向きにする',onclick:()=>{c.rot=!c.rot;closeModal();changed(false)}}));
+  if(!mine){dlg(c,[],c.fd?'裏向きで除外されたカードです(中身は持ち主だけが確認できます)':'相手の公開カード(閲覧のみ)');return}
+  const acts=(c.fd?[]:DESTS.filter(d=>d!==k)).map(d=>el('button',{textContent:NAME(d)+'へ移動',onclick:()=>{moveTo(k,c.id,d);closeModal()}}));
+  if(k==='battle'||k==='land'||k==='pile')acts.push(el('button',{
+  textContent:c.rot?'縦に戻す':'横向きにする',
+  onclick:()=>{
+    c.rot=!c.rot;
+    closeModal();
+    changed(k==='pile');
+  }
+}));
+  if(k==='battle'||k==='land'||k==='pile'||k==='reveal'||k==='exile'){
+    const cc=c.ct||(c.ct={});
+    const upd=()=>{Object.keys(cc).forEach(n=>{if(cc[n]<=0)delete cc[n]});changed(k==='pile');openCard(c,k,mine)};
+    const add=n=>{cc[n]=(cc[n]||0)+1;upd()};
+    Object.keys(cc).forEach(n=>acts.push(el('div',{className:'row',style:'align-items:center'},[
+      el('span',{textContent:n+' ×'+cc[n]}),
+      el('button',{textContent:'−',onclick:()=>{cc[n]--;upd()}}),
+      el('button',{textContent:'+',onclick:()=>{cc[n]++;upd()}})])));
+    acts.push(el('small',{textContent:'カウンターを載せる'}));
+    acts.push(el('div',{className:'row'},CARD_COUNTER_PRESETS.map(n=>el('button',{textContent:n,title:n+'を載せる',onclick:()=>add(n)}))));
+    acts.push(el('button',{textContent:'＋別のカウンターを載せる…',onclick:()=>{const n=(prompt('カウンター名')||'').trim();if(n)add(n)}}));
+  }
+  if(k==='battle'||k==='land'){
+    const cage=c.night&&c.ct&&c.ct[NIGHT_CAGE]>0;
+    acts.push(el('button',{textContent:c.night?(cage?'夜を明ける(夜牢を1個外す)':'夜を明ける'):(c.color?'夜にする(トークンは消滅)':'夜にする'),onclick:()=>{toggleNight(c,k);closeModal()}}));
+  }
+  if(c.fd)acts.push(el('button',{className:'p',textContent:'表向きにする(カードを選ぶ)',onclick:()=>openFlip(c)}));
+  else acts.push(el('button',{textContent:'裏向きで除外する(中身は記録されません)',onclick:()=>{
+    const a=arr(k),i=a.findIndex(x=>x.id===c.id);if(i>=0)a.splice(i,1);
+    if(!c.color)me.z.exile.push({id:rid(),name:'裏向きのカード',fd:true,rot:false});
+    closeModal();changed(k==='pile')}}));
   acts.push(el('button',{textContent:'表示から外す',onclick:()=>{moveTo(k,c.id,'trash');closeModal()}}));
   dlg(c,acts,k==='pile'?'パイルは相手も操作できます':'');
+}
+function openFlip(c){
+  const box=$('#box');box.replaceChildren();
+  const L=libCards();let fq='';
+  const row=el('div',{className:'row',style:'max-height:320px;overflow:auto;margin-top:8px'});
+  const draw=()=>{row.replaceChildren();L.filter(x=>x.name.includes(fq)).slice(0,200).forEach(x=>{
+    const d=el('div',{className:'card',title:x.name},inner(x));
+    wire(d,()=>{const i=me.z.exile.findIndex(y=>y.id===c.id);if(i>=0)me.z.exile[i]={id:c.id,name:x.name,img:x.img,rot:false,ct:c.ct};closeModal();changed(false)});row.append(d)})};
+  const inp=el('input',{placeholder:'表向きにするカード名で検索',type:'search',oninput:()=>{fq=inp.value;draw()}});
+  box.append(el('h3',{textContent:'表向きにするカードを選ぶ',style:'margin:0 0 6px'}),inp,row,el('button',{textContent:'キャンセル',onclick:closeModal,style:'margin-top:8px'}));
+  $('#modal').classList.add('on');draw();
 }
 function closeModal(){$('#modal').classList.remove('on')}
 $('#modal').onclick=e=>{if(e.target.id==='modal')closeModal()};
@@ -228,7 +378,7 @@ function openBuilder(){
   const refresh=()=>{
     const st=grid.scrollTop;grid.replaceChildren();
     const f=L.filter(c=>c.name.includes(bq));
-    if(!f.length)grid.append(el('span',{className:'hint',textContent:L.length?'該当するカードがありません':'カードデータが未登録です'}));
+    if(!f.length)grid.append(el('span',{className:'hint',textContent:L.length?'該当するカードがありません':'カードデータが未登録です（cards.jsonを読み込んでください）'}));
     f.forEach(c=>grid.append(tile(c.name,()=>{deck.set(c.name,(deck.get(c.name)||0)+1);refresh()})));
     grid.scrollTop=st;
     mine.replaceChildren();
@@ -236,6 +386,24 @@ function openBuilder(){
     deck.forEach((n,name)=>mine.append(tile(name,()=>{if(n<=1)deck.delete(name);else deck.set(name,n-1);refresh()})));
     total.textContent='デッキ '+[...deck.values()].reduce((a,b)=>a+b,0)+'枚';
   };
+  const exportDeck=()=>{
+    const data={deck:[...deck].map(([name,count])=>({name,count}))};
+    const a=el('a',{href:URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})),download:'deck.json'});
+    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  };
+  const file=el('input',{type:'file',accept:'.json,application/json',hidden:true,onchange:async e=>{
+    const f=e.target.files&&e.target.files[0];if(!f)return;
+    try{
+      const j=JSON.parse(await f.text()),list=Array.isArray(j)?j:(j.deck||j.cards);
+      if(!Array.isArray(list))throw new Error('format');
+      const nd=new Map();
+      list.forEach(x=>{const name=String((x&&x.name)||''),n=Math.max(1,parseInt(x&&(x.count!==undefined?x.count:x.n))||1);if(name)nd.set(name,(nd.get(name)||0)+n)});
+      deck.clear();nd.forEach((n,k)=>deck.set(k,n));refresh();
+      const miss=[...deck.keys()].filter(n=>!(n in imgOf));
+      if(miss.length)alert('カードデータにない名前があります(画像なしで表示します):\n'+miss.slice(0,10).join('\n'));
+    }catch(err){alert('JSONを読み込めませんでした。形式を確認してください。')}
+    e.target.value='';
+  }});
   const inp=el('input',{placeholder:'カード名で検索',type:'search',oninput:()=>{bq=inp.value;refresh()}});
   box.append(el('h3',{textContent:'デッキ構築',style:'margin:0 0 6px'}),
     el('p',{className:'hint',style:'margin:0 0 8px',textContent:'全カードの中から、クリックで1枚ずつ追加します。デッキ内のカードをクリックすると1枚減ります。このブラウザ内にだけ保存され、相手には送信されません。'}),
@@ -243,13 +411,16 @@ function openBuilder(){
     el('div',{style:'margin:10px 0 4px'},[total]),mine,
     el('div',{className:'row',style:'margin-top:10px'},[
       el('button',{className:'p',textContent:'保存',onclick:()=>{save('acg_decklist','# カード名, 枚数\n'+[...deck].map(([n,c])=>n+', '+c).join('\n'));closeModal();renderLib()}}),
-      el('button',{textContent:'キャンセル',onclick:closeModal})]));
+      el('button',{textContent:'キャンセル',onclick:closeModal}),
+      el('button',{textContent:'JSONに保存',onclick:exportDeck}),
+      el('button',{textContent:'JSONを読み込む',onclick:()=>file.click()}),file]));
   refresh();$('#modal').classList.add('on');
 }
 $('#bDeck').onclick=openBuilder;
+$('#bReset').onclick=resetBoard;
 
 /* ---------- 通信 ---------- */
-function sync(){if(conn&&conn.open)conn.send({t:'state',z:me.z,life:me.life,hand:me.hand,deck:me.deck})}
+function sync(){if(conn&&conn.open)conn.send({t:'state',z:me.z,life:me.life,hand:me.hand,ct:me.ct})}
 function sendPile(){if(conn&&conn.open)conn.send({t:'pile',cards:pile})}
 function status(t,ok){const s=$('#st');s.textContent=t;s.className=ok?'ok':''}
 function bind(c){
@@ -275,7 +446,8 @@ $('#bJoin').onclick=()=>{
   peer.on('error',e=>status('エラー: '+e.type));
 };
 dropZone($('#lib'),'trash');
-renderOpp();renderPile();renderMe();renderLib();
+renderOpp();renderPile();renderMe();
+loadCardsFromServer().finally(()=>renderLib());
 </script>
 </body>
 </html>
