@@ -101,7 +101,7 @@ const DESTS=['battle','land','reveal','grave','exile','pile'];
 const NAME=k=>k==='pile'?'パイル':ZN[k];
 /* ★設定: ゲーム内カウンターの候補と、標準トークン(名前と色)。ここを書き換えると増減できます */
 /* カードの上に載せるカウンターの候補(拡大表示のボタンになります)。自由入力もできます */
-const CARD_COUNTER_PRESETS=['+1/+1','-1/-1','夜牢','脱出','補修','妖狐','成長','治癒','睡眠','彼岸','防護','磔台','高度','蜘蛛の巣'];
+const CARD_COUNTER_PRESETS=['ATK+1/DEF+1','ATK-1/DEF-1','夜牢','脱出','補修','妖狐','成長','治癒','睡眠','彼岸','防護','磔台','高度','蜘蛛の巣'];
 /* プレイヤーに乗るカウンター(＜記憶＞)の候補。新しい＜〇〇の記憶＞が出たらここに追加します */
 const COUNTER_PRESETS=['忍耐の記憶'];
 const NIGHT_CAGE='夜牢'; /* 夜牢カウンター: 夜を明ける代わりに1個取り除かれる */
@@ -146,9 +146,17 @@ $('#cardsFile').onchange=async e=>{
   try{
     CARD_DATA=normalizeCards(JSON.parse(await file.text()));
     renderLib();
-    status('カード '+CARD_DATA.length+' 枚を読み込みました',true);
+    status('カード '+CARD_DATA.length+' 枚を読み込みました'+(conn&&conn.open?'(相手にも共有しました)':''),true);
+    if(conn&&conn.open)conn.send({t:'cards',data:CARD_DATA,force:true}); /* 接続中の相手にも共有 */
   }catch(err){alert('JSONを読み込めませんでした。形式を確認してください。')}
   e.target.value='';
+}
+/* 相手から届いたカードデータを反映。force=false(接続時の自動共有)は、自分がまだ持っていないときだけ */
+function applyCards(list,force){
+  if(!Array.isArray(list)||!list.length)return;
+  if(!force&&CARD_DATA.length)return;
+  CARD_DATA=normalizeCards(list);renderLib();
+  status('相手からカード '+CARD_DATA.length+' 枚を受け取りました',true);
 }
 function deckCards(){const L=Object.fromEntries(libCards().map(c=>[c.name,c])),m=new Map();
   splitLines(load('acg_decklist')).forEach(p=>{if(!p[0])return;const n=Math.max(1,parseInt(p[1])||1);
@@ -435,8 +443,8 @@ function sendPile(){sendSpec();if(conn&&conn.open)conn.send({t:'pile',cards:pile
 function status(t,ok){const s=$('#st');s.textContent=t;s.className=ok?'ok':''}
 function bind(c){
   conn=c;
-  c.on('open',()=>{status('接続中',true);sync();if(pile.length)sendPile()});
-  c.on('data',d=>{if(d.t==='pile'){pile=d.cards;renderPile()}else{opp=d;renderOpp()}sendSpec()});
+  c.on('open',()=>{status('接続中',true);sync();if(pile.length)sendPile();if(CARD_DATA.length)c.send({t:'cards',data:CARD_DATA,force:false})});
+  c.on('data',d=>{if(d.t==='cards'){applyCards(d.data,d.force);return}if(d.t==='pile'){pile=d.cards;renderPile()}else{opp=d;renderOpp()}sendSpec()});
   c.on('close',()=>{status('切断されました');conn=null});
   c.on('error',e=>status('接続エラー: '+e.type));
 }
