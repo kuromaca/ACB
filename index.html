@@ -55,6 +55,12 @@ main{max-width:1280px;margin:0 auto;padding:12px;display:grid;gap:12px}
 .chip.drag{cursor:grab;border-style:dashed}
 .card.fd{background:repeating-linear-gradient(45deg,var(--accent) 0 6px,var(--panel) 6px 12px)}
 body.spec #lib,body.spec #bDeck,body.spec #bReset,body.spec #bHost{display:none}
+#chat{position:fixed;right:12px;bottom:12px;width:min(340px,92vw);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px;z-index:8;box-shadow:0 4px 16px rgba(0,0,0,.25)}
+#chat[hidden]{display:none}
+#chatLog{height:200px;overflow:auto;font-size:13px;display:flex;flex-direction:column;gap:3px;word-break:break-all}
+#chatLog .note{color:var(--sub);font-size:12px}
+#chatLog .r-p1{color:var(--accent)}#chatLog .r-p2{color:var(--opp)}#chatLog .r-spec{color:var(--sub)}
+.chatIn{display:flex;gap:4px;margin-top:6px}#chatName{width:84px}#chatText{flex:1;min-width:0}
 .card.rot{transform:rotate(90deg);margin:0 14px}
 .card.ro{cursor:pointer}
 .trash{border:2px dashed var(--line);border-radius:8px;padding:2px 12px;color:var(--sub)}
@@ -84,6 +90,7 @@ small,.hint{color:var(--sub)}
   <button id="bReset">リセット</button>
   <button id="bLoadCards">カードJSONを読み込む</button>
   <input id="cardsFile" type="file" accept=".json,application/json" hidden>
+  <button id="bChat">チャット</button>
   <span id="st">未接続</span>
 </header>
 <main>
@@ -92,6 +99,10 @@ small,.hint{color:var(--sub)}
   <section class="side m" id="meSide"></section>
   <section class="side lib" id="lib"></section>
 </main>
+<div id="chat" hidden>
+  <div id="chatLog" aria-live="polite"></div>
+  <div class="chatIn"><input id="chatName" placeholder="名前" maxlength="12" aria-label="名前"><input id="chatText" placeholder="メッセージ" maxlength="200" aria-label="メッセージ"><button id="chatSend" class="p">送信</button></div>
+</div>
 <div id="modal"><div id="box"></div></div>
 
 <script>
@@ -443,23 +454,60 @@ function sendPile(){sendSpec();if(conn&&conn.open)conn.send({t:'pile',cards:pile
 function status(t,ok){const s=$('#st');s.textContent=t;s.className=ok?'ok':''}
 function bind(c){
   conn=c;
-  c.on('open',()=>{status('接続中',true);sync();if(pile.length)sendPile();if(CARD_DATA.length)c.send({t:'cards',data:CARD_DATA,force:false})});
-  c.on('data',d=>{if(d.t==='cards'){applyCards(d.data,d.force);return}if(d.t==='pile'){pile=d.cards;renderPile()}else{opp=d;renderOpp()}sendSpec()});
+  c.on('open',()=>{status('接続中',true);sync();if(pile.length)sendPile();if(CARD_DATA.length)c.send({t:'cards',data:CARD_DATA,force:false});if(isHost&&chatLog.length)c.send({t:'chatlog',log:chatLog})});
+  c.on('data',d=>{if(d.t==='chat'){onChat(d,c);return}if(d.t==='chatlog'){onChatLog(d.log);return}if(d.t==='cards'){applyCards(d.data,d.force);return}if(d.t==='pile'){pile=d.cards;renderPile()}else{opp=d;renderOpp()}sendSpec()});
   c.on('close',()=>{status('切断されました');conn=null});
   c.on('error',e=>status('接続エラー: '+e.type));
 }
-$('#bHost').onclick=()=>{
+/* ---------- チャット(ホストが中継。プレイヤー2人と観戦者が書き込めます) ---------- */
+let isHost=false,specConn=null,chatLog=[],chatSeen=new Set(),unread=0;
+const ROLE_LABEL={p1:'P1',p2:'P2',spec:'観戦'},ROLE_NAME={p1:'プレイヤー1',p2:'プレイヤー2',spec:'観戦者'};
+function roleOf(){return isHost?'p1':spec?'spec':'p2'}
+function updateChatBtn(){$('#bChat').textContent='チャット'+(unread?' ('+unread+')':'')}
+function chatRow(node){const lg=$('#chatLog');lg.append(node);lg.scrollTop=lg.scrollHeight}
+function addNote(t){chatRow(el('div',{className:'note',textContent:t}))}
+function cleanChat(d){
+  if(!d||typeof d.text!=='string'||!d.id||chatSeen.has(String(d.id)))return null;
+  return{t:'chat',id:String(d.id),name:String(d.name||'').slice(0,12),role:ROLE_LABEL[d.role]?d.role:'spec',text:d.text.slice(0,200)};
+}
+function addChat(d){
+  chatSeen.add(d.id);chatLog.push(d);if(chatLog.length>200)chatLog.shift();
+  chatRow(el('div',{className:'cm'},[el('b',{className:'r-'+d.role,textContent:'['+ROLE_LABEL[d.role]+'] '+d.name+': '}),el('span',{textContent:d.text})]));
+}
+function onChat(raw,from){
+  const d=cleanChat(raw);if(!d)return;addChat(d);
+  if(isHost)[conn,...specs].forEach(c=>{if(c&&c.open&&c!==from)c.send(d)}); /* ホストが他の人へ中継 */
+  if($('#chat').hidden){unread++;updateChatBtn()}
+}
+function onChatLog(log){(log||[]).forEach(raw=>{const d=cleanChat(raw);if(d)addChat(d)})}
+function sendChat(){
+  const text=$('#chatText').value.trim().slice(0,200);if(!text)return;
+  const name=($('#chatName').value.trim()||ROLE_NAME[roleOf()]).slice(0,12);
+  try{localStorage.setItem('acg_name',$('#chatName').value.trim())}catch(e){}
+  const d={t:'chat',id:rid(),name,role:roleOf(),text};
+  const live=(isHost?[conn,...specs]:spec?[specConn]:[conn]).filter(c=>c&&c.open);
+  addChat(d);live.forEach(c=>c.send(d));
+  if(!live.length)addNote('つながっている相手がいないため、自分にだけ表示されています');
+  $('#chatText').value='';
+}
+$('#chatName').value=load('acg_name');
+$('#chatSend').onclick=sendChat;
+$('#chatText').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)sendChat()};
+$('#bChat').onclick=()=>{const c=$('#chat');c.hidden=!c.hidden;if(!c.hidden){unread=0;updateChatBtn();$('#chatText').focus();$('#chatLog').scrollTop=$('#chatLog').scrollHeight}};
+
+$('#bHost').onclick=()=>{isHost=true;
   const code=Math.random().toString(36).slice(2,8);
   if(peer)peer.destroy();status('部屋を準備中…');
   peer=new Peer('acg-'+code);
   peer.on('open',()=>{$('#code').value=code;status('部屋コード '+code+' を相手に伝えてください')});
   peer.on('connection',c=>{
-    if(c.metadata&&c.metadata.role==='spec'){specs.push(c);c.on('open',sendSpec);c.on('close',()=>{specs=specs.filter(x=>x!==c)})}
+    if(c.metadata&&c.metadata.role==='spec'){specs.push(c);c.on('open',()=>{sendSpec();if(chatLog.length)c.send({t:'chatlog',log:chatLog})});c.on('data',d=>{if(d&&d.t==='chat')onChat(d,c)});c.on('close',()=>{specs=specs.filter(x=>x!==c)})}
     else bind(c);
   });
   peer.on('error',e=>status('エラー: '+e.type));
 };
 $('#bJoin').onclick=()=>{
+  isHost=false;
   const code=$('#code').value.trim();if(!code)return;
   if(peer)peer.destroy();status('接続中…');
   peer=new Peer();
@@ -469,13 +517,14 @@ $('#bJoin').onclick=()=>{
 $('#bSpec').onclick=()=>{
   const code=$('#code').value.trim();if(!code)return;
   if(peer)peer.destroy();status('観戦として接続中…');
-  spec=true;document.body.classList.add('spec');
+  isHost=false;spec=true;document.body.classList.add('spec');
   renderView('#oppSide','プレイヤー2(ゲスト)',null);renderView('#meSide','プレイヤー1(ホスト)',null);renderPile();
   peer=new Peer();
   peer.on('open',()=>{
     const c=peer.connect('acg-'+code,{reliable:true,metadata:{role:'spec'}});
+    specConn=c;
     c.on('open',()=>status('観戦中',true));
-    c.on('data',d=>{if(d.t!=='spec')return;pile=d.pile||[];renderView('#oppSide','プレイヤー2(ゲスト)',d.b);renderView('#meSide','プレイヤー1(ホスト)',d.a);renderPile()});
+    c.on('data',d=>{if(d.t==='chat'){onChat(d,c);return}if(d.t==='chatlog'){onChatLog(d.log);return}if(d.t!=='spec')return;pile=d.pile||[];renderView('#oppSide','プレイヤー2(ゲスト)',d.b);renderView('#meSide','プレイヤー1(ホスト)',d.a);renderPile()});
     c.on('close',()=>status('切断されました'));
     c.on('error',e=>status('接続エラー: '+e.type));
   });
